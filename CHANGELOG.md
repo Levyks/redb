@@ -10,6 +10,8 @@
   `insert_reserve()` calls with any other length, which could silently overwrite neighboring
   entries. They now panic before anything is written.
 * Improve performance of large commits, such as bulk loads.
+* Fix files staying up to twice as large as needed after updates, because a few pages in use near the
+  end of the file kept it from being truncated on close.
 * Fix a performance regression, introduced in 4.2.0, where reads that miss the cache could be several
   times slower after a commit.
 

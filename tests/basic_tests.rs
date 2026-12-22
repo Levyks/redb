@@ -3809,6 +3809,34 @@ fn ascending_inserts_pack_leaves_across_transactions() {
     assert!(leaves < 900, "{leaves} leaves");
 }
 
+// Updates must not leave pages in use near the end of a file that grew to hold them
+#[test]
+fn updated_file_is_trimmed_on_close() {
+    let tmpfile = create_tempfile();
+    let table: TableDefinition<u64, [u8; 150]> = TableDefinition::new("x");
+
+    let db = Database::create(tmpfile.path()).unwrap();
+    for round in 0u8..3 {
+        let write_txn = db.begin_write().unwrap();
+        {
+            let mut table = write_txn.open_table(table).unwrap();
+            for i in 0..60_000 {
+                table.insert(i, [round; 150]).unwrap();
+            }
+        }
+        write_txn.commit().unwrap();
+    }
+    drop(db);
+    let updated = tmpfile.as_file().metadata().unwrap().len();
+
+    let mut db = Database::open(tmpfile.path()).unwrap();
+    while db.compact(redb::CompactionMode::Balanced).unwrap() {}
+    drop(db);
+    let compacted = tmpfile.as_file().metadata().unwrap().len();
+    // Rewriting every page needs room for two copies
+    assert!(updated < compacted * 5 / 2, "{updated} vs {compacted}");
+}
+
 // Packing only changes the layout: a key that later falls inside a packed leaf must
 // still be accepted, splitting it as usual
 #[test]

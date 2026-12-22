@@ -4177,9 +4177,11 @@ mod unflushed_primary_test {
             let db = builder(mode)
                 .create_with_backend(observed(tmpfile.path(), events.clone()))
                 .unwrap();
+            // The first commits also resize the file
             commit(&db, 1);
-            events.lock().unwrap().clear();
             commit(&db, 2);
+            events.lock().unwrap().clear();
+            commit(&db, 3);
             assert_eq!(*events.lock().unwrap(), expected, "{mode:?}");
             drop(db);
         }

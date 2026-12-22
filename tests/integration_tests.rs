@@ -1538,6 +1538,17 @@ fn test_page_reuse_with_racing_reader(quick_repair: bool) {
     };
     let db = Arc::new(Database::builder().create_with_backend(backend).unwrap());
 
+    // Growing the file syncs it, and must not be the sync that is blocked below
+    const OTHER_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("other");
+    let txn = begin_page_reuse_write(db.as_ref(), quick_repair);
+    {
+        let mut table = txn.open_table(OTHER_TABLE).unwrap();
+        for i in 0..300 {
+            table.insert(i, [0u8; 1000].as_slice()).unwrap();
+        }
+    }
+    txn.commit().unwrap();
+
     let txn = begin_page_reuse_write(db.as_ref(), quick_repair);
     {
         let mut table = txn.open_table(U64_TABLE).unwrap();
