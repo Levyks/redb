@@ -720,6 +720,26 @@ impl<K: Key + 'static, V: Value + 'static> ReadOnlyTable<K, V> {
             .map(|x| OwnedAccessGuard::new(x, self.transaction_guard.clone())))
     }
 
+    /// Estimates the number of entries from `start` up to, but not including, `end`
+    ///
+    /// This costs two lookups, however many entries there are. It assumes that the entries of the
+    /// table are spread evenly over its pages, so the result may be off in either direction, and
+    /// may be zero for a range that is not empty. Use it to plan queries, not to count.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    pub fn estimate_range<'a>(
+        &self,
+        start: impl Borrow<K::SelfType<'a>>,
+        end: impl Borrow<K::SelfType<'a>>,
+    ) -> Result<u64> {
+        let start = self.tree.rank(K::as_bytes(start.borrow()).as_ref())?;
+        let end = self.tree.rank(K::as_bytes(end.borrow()).as_ref())?;
+        Ok(((end - start).max(0.0) * self.tree.len()? as f64) as u64)
+    }
+
     fn range_in_bounds(
         &self,
         lower: Bound<Vec<u8>>,

@@ -3809,6 +3809,38 @@ fn ascending_inserts_pack_leaves_across_transactions() {
     assert!(leaves < 900, "{leaves} leaves");
 }
 
+#[test]
+fn estimate_range() {
+    let tmpfile = create_tempfile();
+    let db = Database::create(tmpfile.path()).unwrap();
+    let definition: TableDefinition<u64, u64> = TableDefinition::new("x");
+
+    let write_txn = db.begin_write().unwrap();
+    write_txn.open_table(definition).unwrap();
+    write_txn.commit().unwrap();
+    let table = db.begin_read().unwrap().open_table(definition).unwrap();
+    assert_eq!(table.estimate_range(0, 10).unwrap(), 0);
+
+    let write_txn = db.begin_write().unwrap();
+    {
+        let mut table = write_txn.open_table(definition).unwrap();
+        for i in 0..100_000 {
+            table.insert(i, i).unwrap();
+        }
+    }
+    write_txn.commit().unwrap();
+    let table = db.begin_read().unwrap().open_table(definition).unwrap();
+    for (start, end) in [(0, 100_000), (20_000, 70_000), (45_000, 55_000)] {
+        let estimate = table.estimate_range(start, end).unwrap();
+        assert!(
+            estimate.abs_diff(end - start) < (end - start) / 2,
+            "{start}..{end}: {estimate}"
+        );
+    }
+    assert_eq!(table.estimate_range(7, 7).unwrap(), 0);
+    assert_eq!(table.estimate_range(500, 100).unwrap(), 0);
+}
+
 // Packing only changes the layout: a key that later falls inside a packed leaf must
 // still be accepted, splitting it as usual
 #[test]

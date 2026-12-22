@@ -10,6 +10,8 @@
   `insert_reserve()` calls with any other length, which could silently overwrite neighboring
   entries. They now panic before anything is written.
 * Improve performance of large commits, such as bulk loads.
+* Add `ReadOnlyTable::estimate_range()`, which estimates the number of entries between two keys
+  without reading them.
 * Fix a performance regression, introduced in 4.2.0, where reads that miss the cache could be several
   times slower after a commit.
 
