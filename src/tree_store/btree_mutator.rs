@@ -1,6 +1,6 @@
 use crate::tree_store::btree_base::{
     BRANCH, BranchAccessor, BranchBuilder, BranchMutator, Checksum, DEFERRED, LEAF, LeafAccessor,
-    LeafBuilder, LeafMutator, OwnedEntryBuffer, RawBranchBuilder, branch_separator,
+    LeafBuilder, LeafMutator, OwnedEntryBuffer, RawBranchBuilder, branch_separator, ends_run,
     is_single_large_value, leaf_below_merge_threshold, leaf_split_required, pack_leaf_ranges,
     retained_after_removals,
 };
@@ -684,7 +684,7 @@ impl<'a, 'b, K: Key + 'static, V: Value + 'static> MutateHelper<'a, 'b, K, V> {
                 checksum,
                 key_bytes,
                 value_bytes,
-                true,
+                None,
             )?;
 
             let new_length = if result.old_value.is_some() {
@@ -727,15 +727,16 @@ impl<'a, 'b, K: Key + 'static, V: Value + 'static> MutateHelper<'a, 'b, K, V> {
         Ok((old_value, guard))
     }
 
-    // `rightmost` is true when every branch above descended into its last child, so the
-    // greatest key in this subtree is also the greatest in the tree
+    // `next_separator` is the branch key that bounds this subtree above. It is `None` when every
+    // branch above descended into its last child, so the greatest key in this subtree is also the
+    // greatest in the tree
     fn insert_helper(
         &mut self,
         page: PageImpl,
         page_checksum: Checksum,
         key: &[u8],
         value: &[u8],
-        rightmost: bool,
+        next_separator: Option<&[u8]>,
     ) -> Result<InsertionResult<'a, V>> {
         let node_mem = page.memory();
         Ok(match node_mem[0] {
@@ -869,12 +870,13 @@ impl<'a, 'b, K: Key + 'static, V: Value + 'static> MutateHelper<'a, 'b, K, V> {
                     });
                 }
 
-                // Fast-path for a key greater than every key in the tree, when the rightmost
-                // leaf is too full to take it: leave that leaf packed and start a new one
-                // holding only the new pair. Splitting evenly instead would strand half of a
+                // Fast-path for a key that ends a run of keys, or the tree, when it sorts after
+                // every key in a leaf too full to take it: leave that leaf packed and start a new
+                // one holding only the new pair. Splitting evenly instead would strand half of a
                 // leaf that an ascending load, having moved past it, never returns to.
-                if rightmost
-                    && position == accessor.num_pairs()
+                if position == accessor.num_pairs()
+                    && next_separator
+                        .is_none_or(|next| ends_run(accessor.entry(0).unwrap().key(), key, next))
                     && leaf_split_required(
                         accessor.num_pairs() + 1,
                         accessor.length_of_pairs(0, accessor.num_pairs()) + key.len() + value.len(),
@@ -962,7 +964,11 @@ impl<'a, 'b, K: Key + 'static, V: Value + 'static> MutateHelper<'a, 'b, K, V> {
                         old_value: existing_value,
                     }
                 } else {
-                    let (new_page1, split_key, new_page2) = builder.build_split::<K>()?;
+                    let (new_page1, split_key, new_page2) = if found {
+                        builder.build_split::<K>()?
+                    } else {
+                        builder.build_split_inserted::<K>(position)?
+                    };
                     let split_key = split_key.to_vec();
                     let page_number = page.get_page_number();
                     let existing_value = if found {
@@ -1023,7 +1029,7 @@ impl<'a, 'b, K: Key + 'static, V: Value + 'static> MutateHelper<'a, 'b, K, V> {
                     child_checksum,
                     key,
                     value,
-                    rightmost && child_index == accessor.count_children() - 1,
+                    accessor.key(child_index).or(next_separator),
                 )?;
 
                 // Skip-path: if child page number and checksum haven't changed,

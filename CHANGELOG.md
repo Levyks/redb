@@ -10,6 +10,9 @@
   `insert_reserve()` calls with any other length, which could silently overwrite neighboring
   entries. They now panic before anything is written.
 * Improve performance of large commits, such as bulk loads.
+* Reduce the space used by keys inserted in order at several places in a table, such as an
+  increasing sequence for each of many ids. Leaf pages are now left full, as they already were
+  for keys inserted in order at the end of a table.
 * Fix a performance regression, introduced in 4.2.0, where reads that miss the cache could be several
   times slower after a commit.
 

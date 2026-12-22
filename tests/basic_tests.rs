@@ -3809,6 +3809,44 @@ fn ascending_inserts_pack_leaves_across_transactions() {
     assert!(leaves < 900, "{leaves} leaves");
 }
 
+// Each id's keys ascend, but only the last id's are ever past the table's last key
+#[test]
+fn interleaved_ascending_runs_pack_leaves() {
+    let tmpfile = create_tempfile();
+    let mut db = Database::create(tmpfile.path()).unwrap();
+
+    let tuples: TableDefinition<(u32, u64), [u8; 150]> = TableDefinition::new("tuples");
+    let strings: TableDefinition<&str, [u8; 150]> = TableDefinition::new("strings");
+
+    let write_txn = db.begin_write().unwrap();
+    {
+        let mut tuples = write_txn.open_table(tuples).unwrap();
+        let mut strings = write_txn.open_table(strings).unwrap();
+        for i in 0u64..20_000 {
+            let id = u32::try_from(i % 10).unwrap();
+            tuples.insert((id, i), [0u8; 150]).unwrap();
+            strings
+                .insert(format!("{id}/{i:08}").as_str(), [0u8; 150])
+                .unwrap();
+        }
+        // Splitting evenly needs over 1,600
+        let leaves = tuples.stats().unwrap().leaf_pages();
+        assert!(leaves < 1_000, "{leaves} leaves");
+        let leaves = strings.stats().unwrap().leaf_pages();
+        assert!(leaves < 1_000, "{leaves} leaves");
+
+        assert_eq!(tuples.len().unwrap(), 20_000);
+        assert_eq!(strings.len().unwrap(), 20_000);
+        for i in 0u64..20_000 {
+            let id = u32::try_from(i % 10).unwrap();
+            assert!(tuples.get((id, i)).unwrap().is_some());
+        }
+    }
+    write_txn.commit().unwrap();
+
+    assert!(db.check_integrity().unwrap());
+}
+
 // Packing only changes the layout: a key that later falls inside a packed leaf must
 // still be accepted, splitting it as usual
 #[test]

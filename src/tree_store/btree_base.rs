@@ -102,6 +102,15 @@ pub(super) fn branch_separator<'a, K: Key>(left: &'a [u8], right: &'a [u8]) -> C
     separator
 }
 
+// Whether `key`, being inserted between the others, looks like the latest of a run of keys that
+// arrive in order in the middle of a table, such as the greatest sequence so far of one id in a
+// table keyed by (id, sequence). It then shares a longer prefix with the keys before it than with
+// the next one. This only guides how full to pack leaves, so it may be wrong.
+pub(super) fn ends_run(first_in_leaf: &[u8], key: &[u8], next: &[u8]) -> bool {
+    let shared_prefix = |other: &[u8]| key.iter().zip(other).take_while(|(a, b)| a == b).count();
+    shared_prefix(first_in_leaf) > shared_prefix(next)
+}
+
 pub(super) fn leaf_checksum<T: Page>(
     page: &T,
     fixed_key_size: Option<usize>,
@@ -935,19 +944,61 @@ impl<'a, 'b> LeafBuilder<'a, 'b> {
         )
     }
 
+    // Where to split a leaf that the new pair at `inserted` overfilled, if not evenly: at the end
+    // of a run of keys being inserted in order. The run will not return to the leaf left behind,
+    // so an even split would strand half of it.
+    //
+    // The leaf left behind must be at least half full, so that a wrong guess packs it no worse
+    // than an even split would.
+    fn end_of_run(&self, inserted: usize) -> Option<usize> {
+        let (new, _) = self.pairs[inserted];
+        let (next, _) = self.pairs.get(inserted + 1)?;
+        if !ends_run(self.pairs[0].0, new, next) {
+            return None;
+        }
+        let bytes_before: usize = self.pairs[..inserted]
+            .iter()
+            .map(|(key, value)| key.len() + value.len())
+            .sum();
+        let (key, value) = self.pairs[inserted];
+        let bytes_through = bytes_before + key.len() + value.len();
+        let (division, bytes) = if leaf_fits_one_page(
+            inserted + 1,
+            bytes_through,
+            self.fixed_key_size,
+            self.fixed_value_size,
+            self.page_allocator.get_page_size(),
+        ) {
+            (inserted + 1, bytes_through)
+        } else {
+            (inserted, bytes_before)
+        };
+        let total_size = self.total_key_bytes + self.total_value_bytes;
+        (division > 0 && bytes >= total_size / 2).then_some(division)
+    }
+
+    // Like `build_split()`, for a leaf that the new pair at `inserted` overfilled
+    pub(super) fn build_split_inserted<'txn, K: Key>(
+        self,
+        inserted: usize,
+    ) -> Result<(PageMut<'txn>, Cow<'a, [u8]>, PageMut<'txn>)> {
+        match self.end_of_run(inserted) {
+            Some(division) => self.build_split_at::<K>(division),
+            None => self.build_split::<K>(),
+        }
+    }
+
     // Returns the two halves, and the separator to store between them in their parent
     pub(super) fn build_split<'txn, K: Key>(
         self,
     ) -> Result<(PageMut<'txn>, Cow<'a, [u8]>, PageMut<'txn>)> {
         let total_size = self.total_key_bytes + self.total_value_bytes;
         let mut division = 0;
-        let mut first_split_key_bytes = 0;
-        let mut first_split_value_bytes = 0;
+        let mut first_split_bytes = 0;
         for (key, value) in self.pairs.iter().take(self.pairs.len() - 1) {
-            first_split_key_bytes += key.len();
-            first_split_value_bytes += value.len();
+            first_split_bytes += key.len() + value.len();
             division += 1;
-            if first_split_key_bytes + first_split_value_bytes >= total_size / 2 {
+            if first_split_bytes >= total_size / 2 {
                 break;
             }
         }
@@ -957,12 +1008,19 @@ impl<'a, 'b> LeafBuilder<'a, 'b> {
         // (e.g. merging a leaf full of tiny pairs with one containing a huge value)
         let max_pairs = usize::from(u16::MAX);
         assert!(self.pairs.len() <= 2 * max_pairs);
-        let clamped = division.clamp(self.pairs.len().saturating_sub(max_pairs), max_pairs);
-        if clamped != division {
-            division = clamped;
-            first_split_key_bytes = self.pairs[..division].iter().map(|(k, _)| k.len()).sum();
-            first_split_value_bytes = self.pairs[..division].iter().map(|(_, v)| v.len()).sum();
-        }
+        let division = division.clamp(self.pairs.len().saturating_sub(max_pairs), max_pairs);
+        self.build_split_at::<K>(division)
+    }
+
+    // The first page takes the pairs before `division`
+    fn build_split_at<'txn, K: Key>(
+        self,
+        division: usize,
+    ) -> Result<(PageMut<'txn>, Cow<'a, [u8]>, PageMut<'txn>)> {
+        let first_split_key_bytes: usize =
+            self.pairs[..division].iter().map(|(k, _)| k.len()).sum();
+        let first_split_value_bytes: usize =
+            self.pairs[..division].iter().map(|(_, v)| v.len()).sum();
 
         let required_size =
             self.required_bytes(division, first_split_key_bytes + first_split_value_bytes);
